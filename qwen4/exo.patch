@@ -114,10 +114,19 @@ index cf498fe2..afa9eff8 100644
          """Evict least recently used entries while memory usage is high, or while adding
          an entry of incoming_bytes would take the cache over its size limits."""
 diff --git a/src/exo/worker/engines/mlx/generator/generate.py b/src/exo/worker/engines/mlx/generator/generate.py
-index 95d5acb8..e6b0ce09 100644
+index 95d5acb8..06f9e226 100644
 --- a/src/exo/worker/engines/mlx/generator/generate.py
 +++ b/src/exo/worker/engines/mlx/generator/generate.py
-@@ -61,6 +61,7 @@ from exo.worker.engines.mlx.sharding.pipeline import (
+@@ -1,6 +1,8 @@
+ import contextlib
+ import functools
++import json
+ import math
++import re
+ import time
+ import uuid
+ from typing import Callable, Generator, cast, get_args
+@@ -61,6 +63,7 @@ from exo.worker.engines.mlx.sharding.pipeline import (
  from exo.worker.engines.mlx.types import KVCacheType, Model, SnapshotCache
  from exo.worker.engines.mlx.utils_mlx import (
      apply_chat_template,
@@ -125,7 +134,7 @@ index 95d5acb8..e6b0ce09 100644
      fix_unmatched_think_end_tokens,
      mx_barrier,
      system_prompt_token_count,
-@@ -335,7 +336,9 @@ def prefill(
+@@ -335,7 +338,9 @@ def prefill(
  
      is_pipeline = _has_pipeline_communication_layer(model)
  
@@ -136,7 +145,7 @@ index 95d5acb8..e6b0ce09 100644
  
      try:
          if is_pipeline and num_tokens >= prefill_step_size:
-@@ -476,6 +479,38 @@ def ban_token_ids(token_ids: list[int]) -> Callable[[mx.array, mx.array], mx.arr
+@@ -476,6 +481,89 @@ def ban_token_ids(token_ids: list[int]) -> Callable[[mx.array, mx.array], mx.arr
      return proc
  
  
@@ -172,10 +181,61 @@ index 95d5acb8..e6b0ce09 100644
 +    return proc
 +
 +
++# UTF-8 of Cyrillic to Arabic, Indic to Lao, Vietnamese, kana and Chinese characters, whole or
++# cut. Not Latin, Greek, Hangul or symbols.
++_FOREIGN = re.compile(
++    rb"[\xd0-\xdb\xe4-\xe9]|\xe0[\xa4-\xbb]|\xe1[\xb8-\xbb]|\xe3[\x81-\x83\x90-\xbf]"
++    rb"|\xc4[\x90\x91]|\xc6[\xa0\xa1\xaf\xb0]"
++)
++# ponytail: a word list; extend it when another way of asking for a language comes up
++_ASKS_FOREIGN = re.compile(
++    r"(중국어|일본어|베트남어|러시아어|아랍어|태국어|힌디어|한자)로"
++    r"|\b(in|into|to) (Chinese|Japanese|Vietnamese|Russian|Arabic|Thai|Hindi)\b"
++)
++
++
++@functools.cache
++def _foreign_token_ids(tokenizer: TokenizerWrapper) -> list[int]:
++    from transformers.convert_slow_tokenizer import bytes_to_unicode
++
++    vocab = cast(dict[str, int], tokenizer.get_vocab())
++    if "Ġ" not in vocab:  # not a byte-level vocabulary
++        return []
++    to_byte = {char: byte for byte, char in bytes_to_unicode().items()}
++    return [
++        token_id
++        for token, token_id in vocab.items()
++        if _FOREIGN.search(bytes(to_byte[c] for c in token if c in to_byte))
++    ]
++
++
++def korean_only_bias(
++    tokenizer: TokenizerWrapper, task: TextGenerationTaskParams
++) -> dict[int, float] | None:
++    """Qwen4 slips words of other languages into Korean, even with its language fix. In a
++    Korean conversation, forbid their scripts, except what the user or a tool wrote."""
++    messages = cast(
++        list[dict[str, object]],
++        task.chat_template_messages or [m.model_dump() for m in task.input],
++    )
++
++    def text(*skip: str) -> str:
++        kept = [m.get("content") for m in messages if m.get("role") not in skip]
++        return json.dumps(kept, ensure_ascii=False)
++
++    given = f"{task.instructions or ''} {text('assistant')}"
++    if not re.search("[가-힣]|Korean", given) or _ASKS_FOREIGN.search(
++        text("assistant", "tool", "system", "developer")
++    ):
++        return None
++    keep = set(tokenizer.encode(given)) if _FOREIGN.search(given.encode()) else set()
++    return {i: -1e9 for i in _foreign_token_ids(tokenizer) if i not in keep}
++
++
  def eos_ids_from_tokenizer(tokenizer: TokenizerWrapper) -> list[int]:
      eos: list[int] | None = getattr(tokenizer, "eos_token_ids", None)
      if eos is None:
-@@ -602,6 +637,13 @@ def mlx_generate(
+@@ -602,9 +690,17 @@ def mlx_generate(
              logger.info(
                  f"KV cache hit: {prefix_hit_length}/{len(all_prompt_tokens)} tokens cached ({100 * prefix_hit_length / len(all_prompt_tokens):.1f}%)"
              )
@@ -189,7 +249,11 @@ index 95d5acb8..e6b0ce09 100644
  
      logits_processors: list[Callable[[mx.array, mx.array], mx.array]] = (
          make_logits_processors(
-@@ -617,6 +659,9 @@ def mlx_generate(
++            logit_bias=korean_only_bias(tokenizer, task),
+             repetition_penalty=task.repetition_penalty,
+             repetition_context_size=task.repetition_context_size
+             if task.repetition_context_size is not None
+@@ -617,6 +713,9 @@ def mlx_generate(
          # Only sample length eos tokens
          eos_ids = eos_ids_from_tokenizer(tokenizer)
          logits_processors = [ban_token_ids(eos_ids)] + logits_processors
@@ -809,6 +873,86 @@ index 990a3592..86c77e83 100644
          return [248046, 248044]
      return main
  
+diff --git a/src/exo/worker/engines/mlx/tests/test_korean_only.py b/src/exo/worker/engines/mlx/tests/test_korean_only.py
+new file mode 100644
+index 00000000..f8e99ef5
+--- /dev/null
++++ b/src/exo/worker/engines/mlx/tests/test_korean_only.py
+@@ -0,0 +1,74 @@
++# pyright: reportArgumentType=false
++"""In a Korean conversation no token of another script can be chosen, unless it was given."""
++
++from typing import final
++
++from transformers.convert_slow_tokenizer import bytes_to_unicode
++
++from exo.shared.types.common import ModelId
++from exo.shared.types.text_generation import TextGenerationTaskParams
++from exo.worker.engines.mlx.generator.generate import korean_only_bias
++
++WORDS = [
++    "Ġ",
++    "모델",
++    "ㅋ",
++    "model",
++    "café",
++    "→",
++    "α",
++    "「",
++    "声称",
++    "샘",
++    "泉",
++    "ền",
++    "мо",
++    "を",
++]
++FOREIGN = {"声称", "泉", "ền", "мо", "を"}
++
++
++@final
++class FakeTokenizer:
++    def get_vocab(self) -> dict[str, int]:
++        to_char = bytes_to_unicode()
++        words = [
++            w if w == "Ġ" else "".join(to_char[b] for b in w.encode()) for w in WORDS
++        ]
++        return {word: i for i, word in enumerate([*words, to_char[0xE5]])}
++
++    def encode(self, text: str) -> list[int]:
++        return [i for i, word in enumerate(WORDS) if word in text]
++
++
++def forbidden(*messages: tuple[str, str]) -> set[str] | None:
++    task = TextGenerationTaskParams(
++        model=ModelId("m"),
++        input=[],
++        chat_template_messages=[{"role": r, "content": c} for r, c in messages],
++    )
++    bias = korean_only_bias(FakeTokenizer(), task)
++    return None if bias is None else {[*WORDS, "cut"][i] for i in bias}
++
++
++def test_other_scripts_are_forbidden_in_a_korean_conversation() -> None:
++    assert forbidden(("user", "설명해 줘")) == FOREIGN | {"cut"}
++    system = ("system", "Always answer in Korean.")
++    assert forbidden(system, ("user", "Explain it")) == FOREIGN | {"cut"}
++
++
++def test_an_earlier_slip_does_not_allow_the_next_one() -> None:
++    slip = ("assistant", "정보를 声称했지만")
++    assert forbidden(("user", "왜?"), slip, ("user", "계속")) == FOREIGN | {"cut"}
++
++
++def test_what_the_user_or_a_tool_wrote_can_be_repeated() -> None:
++    allowed = forbidden(("user", "이름 뜻은?"), ("tool", "가천(嘉泉)"))
++    assert allowed == FOREIGN - {"泉"} | {"cut"}
++
++
++def test_other_languages_are_free_when_asked_for_or_without_korean() -> None:
++    assert forbidden(("user", "중국어로 번역해 줘")) is None
++    assert forbidden(("user", "Explain it")) is None
++    asked_by_a_file = forbidden(("user", "요약해 줘"), ("tool", "write in Chinese"))
++    assert asked_by_a_file == FOREIGN | {"cut"}
 diff --git a/src/exo/worker/engines/mlx/tests/test_limit_thinking.py b/src/exo/worker/engines/mlx/tests/test_limit_thinking.py
 new file mode 100644
 index 00000000..390d4ca8
