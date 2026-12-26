@@ -98,8 +98,23 @@ index 00000000..20f5481e
 +min_p = 0.0
 +repetition_penalty = 1.0
 +presence_penalty = 1.5
+diff --git a/src/exo/worker/engines/mlx/cache.py b/src/exo/worker/engines/mlx/cache.py
+index cf498fe2..afa9eff8 100644
+--- a/src/exo/worker/engines/mlx/cache.py
++++ b/src/exo/worker/engines/mlx/cache.py
+@@ -386,6 +386,10 @@ class KVPrefixCache:
+ 
+         return match_length
+ 
++    def make_room(self) -> None:
++        """Evict what adding an entry would evict, before its prompt is read."""
++        self._evict_if_needed()
++
+     def _evict_if_needed(self, incoming_bytes: int = 0):
+         """Evict least recently used entries while memory usage is high, or while adding
+         an entry of incoming_bytes would take the cache over its size limits."""
 diff --git a/src/exo/worker/engines/mlx/generator/generate.py b/src/exo/worker/engines/mlx/generator/generate.py
-index 95d5acb8..5708f5fc 100644
+index 95d5acb8..e6b0ce09 100644
 --- a/src/exo/worker/engines/mlx/generator/generate.py
 +++ b/src/exo/worker/engines/mlx/generator/generate.py
 @@ -61,6 +61,7 @@ from exo.worker.engines.mlx.sharding.pipeline import (
@@ -110,7 +125,18 @@ index 95d5acb8..5708f5fc 100644
      fix_unmatched_think_end_tokens,
      mx_barrier,
      system_prompt_token_count,
-@@ -476,6 +477,38 @@ def ban_token_ids(token_ids: list[int]) -> Callable[[mx.array, mx.array], mx.arr
+@@ -335,7 +336,9 @@ def prefill(
+ 
+     is_pipeline = _has_pipeline_communication_layer(model)
+ 
+-    prefill_step_size = 4096
++    # Memory while reading grows with this: Qwen4 on 16 GB Macs ran out of it at 4096, and
++    # reads as fast at 2048.
++    prefill_step_size = 2048
+ 
+     try:
+         if is_pipeline and num_tokens >= prefill_step_size:
+@@ -476,6 +479,38 @@ def ban_token_ids(token_ids: list[int]) -> Callable[[mx.array, mx.array], mx.arr
      return proc
  
  
@@ -149,7 +175,21 @@ index 95d5acb8..5708f5fc 100644
  def eos_ids_from_tokenizer(tokenizer: TokenizerWrapper) -> list[int]:
      eos: list[int] | None = getattr(tokenizer, "eos_token_ids", None)
      if eos is None:
-@@ -617,6 +650,9 @@ def mlx_generate(
+@@ -602,6 +637,13 @@ def mlx_generate(
+             logger.info(
+                 f"KV cache hit: {prefix_hit_length}/{len(all_prompt_tokens)} tokens cached ({100 * prefix_hit_length / len(all_prompt_tokens):.1f}%)"
+             )
++        if prefix_hit_length < _MIN_PREFIX_HIT_RATIO_TO_UPDATE * len(all_prompt_tokens):
++            # This prompt becomes a new entry, and adding it evicts the old ones when memory
++            # is short. Do that before reading it: both don't fit in memory meanwhile.
++            kv_prefix_cache.make_room()
++            matched_index, is_exact_hit = None, False
++            if prefix_hit_length == 0:
++                caches = make_kv_cache(model=model)
+ 
+     logits_processors: list[Callable[[mx.array, mx.array], mx.array]] = (
+         make_logits_processors(
+@@ -617,6 +659,9 @@ def mlx_generate(
          # Only sample length eos tokens
          eos_ids = eos_ids_from_tokenizer(tokenizer)
          logits_processors = [ban_token_ids(eos_ids)] + logits_processors
@@ -875,3 +915,23 @@ index 79655a33..e7490137 100644
          )
  
          prompt = build_vision_prompt(
+diff --git a/src/exo/worker/tests/unittests/test_mlx/test_prefix_cache_limits.py b/src/exo/worker/tests/unittests/test_mlx/test_prefix_cache_limits.py
+index a800a912..e8970869 100644
+--- a/src/exo/worker/tests/unittests/test_mlx/test_prefix_cache_limits.py
++++ b/src/exo/worker/tests/unittests/test_mlx/test_prefix_cache_limits.py
+@@ -66,3 +66,15 @@ def test_the_least_recently_used_entry_goes_first(
+     add(prefix_cache, 20)
+ 
+     assert first_tokens(prefix_cache) == [0, 20]
++
++
++def test_making_room_frees_entries_only_when_memory_is_short() -> None:
++    prefix_cache = KVPrefixCache(None)
++    add(prefix_cache, 0)
++
++    prefix_cache.make_room()
++    assert first_tokens(prefix_cache) == [0]
++
++    with patch.object(cache_module, "get_memory_used_percentage", return_value=0.99):
++        prefix_cache.make_room()
++    assert first_tokens(prefix_cache) == []
