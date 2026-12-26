@@ -98,8 +98,8 @@ fn cap_summary(input: &mut Value) {
     {
         input["max_tokens"] = input["max_tokens"]
             .as_u64()
-            .unwrap_or(2048)
-            .min(2048)
+            .unwrap_or(4096)
+            .min(4096)
             .into();
     }
 }
@@ -273,7 +273,7 @@ mod tests {
             "mlx-community/Qwen4-35B-A3B-4bit",
         ] {
             assert_eq!(limit(model, "hello"), 8192);
-            assert_eq!(limit(model, summary), 2048);
+            assert_eq!(limit(model, summary), 4096);
         }
     }
 

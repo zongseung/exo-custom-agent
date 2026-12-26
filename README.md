@@ -55,7 +55,7 @@ OpenCode CLI를 사용하는 경우 작업할 프로젝트 폴더에서 `~/Devel
 ## 실행 경계
 
 - [Rust 게이트웨이](backend/src/main.rs)는 GET /healthz, GET /v1/models, POST /v1/chat/completions만 제공한다. 서버 관리 API와 클라이언트 인증 헤더는 전달하지 않는다. 게이트웨이별로 한 번에 생성 한 건만 허용한다. 추가 요청에는 HTTP 429를 반환하고 대기열에 저장하지 않는다. 연결을 닫으면 진행 중인 스트림도 해제한다. 요청 본문은 최대 16 MiB다.
-- [요청 처리](backend/src/policy.rs)는 고유한 도구 이름 정렬, 동일 요청의 긴 스킬 중복 축소, 2,048토큰 요약 상한, Rust BM25 검색과 도구 결과 제한을 담당한다. 셸 출력에는 [Codex의 Rust 함수](token-budget/vendor/codex/ORIGIN)를 재사용한다. [Claude Code의 캐시 문서](https://code.claude.com/docs/en/prompt-caching)는 설계 참고 자료다.
+- [요청 처리](backend/src/policy.rs)는 고유한 도구 이름 정렬, 동일 요청의 긴 스킬 중복 축소, 4,096토큰 요약 상한, Rust BM25 검색과 도구 결과 제한을 담당한다. 셸 출력에는 [Codex의 Rust 함수](token-budget/vendor/codex/ORIGIN)를 재사용한다. [Claude Code의 캐시 문서](https://code.claude.com/docs/en/prompt-caching)는 설계 참고 자료다.
 - [추론 노드](overlay/src/exo/worker/engines/mlx/cache.py)는 모델, 템플릿, KV 캐시와 SSM 상태, 토큰 단위 반복 감지와 취소를 담당한다. 캐시는 검증된 공통 토큰 안에서 지침 끝, 마지막 질문 전, 생성 직전 상태를 우선해 최대 세 지점을 저장한다. 짧은 요청 하나가 긴 캐시를 밀어내는 현상도 완화한다.
 
 ## 배포
