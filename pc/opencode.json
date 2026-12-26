@@ -1,0 +1,73 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "strata/mistral",
+  "default_agent": "mistral",
+  "share": "disabled",
+  "policies": [
+    { "action": "provider.use", "effect": "deny", "resource": "*" },
+    { "action": "provider.use", "effect": "allow", "resource": "strata" }
+  ],
+  "permissions": [
+    { "action": "*", "effect": "deny", "resource": "*" },
+    { "action": "read", "effect": "allow", "resource": "*" },
+    { "action": "read", "effect": "ask", "resource": "*.env" },
+    { "action": "read", "effect": "ask", "resource": "*.env.*" },
+    { "action": "glob", "effect": "allow", "resource": "*" },
+    { "action": "grep", "effect": "allow", "resource": "*" }
+  ],
+  "agents": {
+    "mistral": {
+      "description": "PC Mistral 5 Nano · 코딩, 글쓰기, 일반 작업",
+      "mode": "primary",
+      "model": "strata/mistral",
+      "permissions": [
+        { "action": "edit", "effect": "ask", "resource": "*" },
+        { "action": "shell", "effect": "ask", "resource": "*" },
+        { "action": "webfetch", "effect": "ask", "resource": "*" },
+        { "action": "websearch", "effect": "ask", "resource": "*" }
+      ],
+      "system": "Use glob for paths and grep for contents. If a search is empty, change the pattern once. Ask before running shell commands. Always answer in natural Korean, written only in Hangul, Latin letters, digits and symbols. Use Korean technical terms and give the English once, in parentheses, only when it helps. Write formulas as plain text such as a_(n+1) = a_n + 3, never LaTeX or $ signs. Keep code, file names and commands unchanged."
+    },
+    "mistral-math": {
+      "description": "PC Mistral 5 Nano · 수학, 가장 깊이 생각",
+      "mode": "primary",
+      "model": "strata/mistral-max",
+      "system": "Solve the problem and check the result in a second way before answering. Explain the main steps briefly and put the final answer on the last line as '답: ...'. Always answer in natural Korean, written only in Hangul, Latin letters, digits and symbols. Write formulas as plain text such as a_(n+1) = a_n + 3, never LaTeX or $ signs."
+    },
+    "compaction": { "model": "strata/mistral-low" },
+    "title": { "disabled": true }
+  },
+  "providers": {
+    "strata": {
+      "name": "PC Strata · Tailscale",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "{env:STRATA_URL}", "apiKey": "{env:STRATA_API_KEY}", "timeout": 1200000 },
+      "models": {
+        "mistral": {
+          "modelID": "nemochonk-compact",
+          "name": "Mistral 5 Nano",
+          "body": { "reasoning_effort": "high" },
+          "capabilities": { "input": ["text"], "output": ["text"], "tools": true },
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "limit": { "context": 131072, "input": 98304, "output": 32768 }
+        },
+        "mistral-max": {
+          "modelID": "nemochonk-compact",
+          "name": "Mistral 5 Nano · 깊은 생각",
+          "body": { "reasoning_effort": "max" },
+          "capabilities": { "input": ["text"], "output": ["text"], "tools": true },
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "limit": { "context": 131072, "input": 98304, "output": 32768 }
+        },
+        "mistral-low": {
+          "modelID": "nemochonk-compact",
+          "name": "Mistral 5 Nano · 짧은 생각",
+          "body": { "reasoning_effort": "low" },
+          "capabilities": { "input": ["text"], "output": ["text"], "tools": false },
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "limit": { "context": 131072, "input": 98304, "output": 32768 }
+        }
+      }
+    }
+  }
+}

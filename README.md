@@ -67,6 +67,7 @@ OpenCode CLI를 사용하는 경우 작업할 프로젝트 폴더에서 `~/Devel
 | 경로 | 용도 |
 |---|---|
 | [qwen4](qwen4) | Qwen4용 EXO 패치와 설치 및 실행 스크립트 |
+| [pc](pc) | Windows PC에서 Mistral 5 Nano를 실행하는 별도 구성. Mac mini와 공유하는 것 없음 |
 | [overlay/src/exo](overlay/src/exo) | EXO의 수정 및 신규 Python 파일 12개 |
 | [upstream.json](upstream.json) | 적용할 EXO 태그와 변경 대상 원본 파일의 SHA-256 |
 | [token-budget](token-budget) | 게이트웨이가 쓰는 Rust 토큰 제한과 검색 |
