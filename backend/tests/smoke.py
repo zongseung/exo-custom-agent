@@ -60,7 +60,7 @@ with ThreadingHTTPServer(("127.0.0.1",18295), Engine) as engine:
             dict(role="user",content="<template>## Objective\n## Next Move\n</template>")])
     first=request("/v1/chat/completions",payload)
     assert first.status==200 and first.readline().startswith(b'data: ')
-    assert engine.input["max_tokens"]==2048
+    assert engine.input["max_tokens"]==4096
     text=engine.input["messages"][2]["content"]
     assert text.startswith("START") and text.endswith("END") and "omitted" in text
     assert request("/v1/chat/completions",payload).status==429
